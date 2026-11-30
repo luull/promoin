@@ -6,15 +6,17 @@ import {
   AdminAuthError,
   AdminProduct,
   AdminProductInput,
+  adminCreateProduct,
   adminUpdateProduct,
 } from "../../lib/admin";
+import { BrandKey } from "../../types/products";
 import { applyBrandPrice } from "../../lib/brandSettings";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { formatRupiah } from "./format";
 
 const PROMO_PRESETS = [10, 20, 30, 40, 50];
 
-/** Batas di bawah harus sama dengan admin_update_product di supabase/admin.sql. */
+/** Batas di bawah harus sama dengan admin_update_product/admin_create_product di supabase/admin.sql. */
 const LIMITS = {
   name: 120,
   description: 1000,
@@ -37,7 +39,20 @@ type Draft = {
 
 type DraftErrors = Partial<Record<keyof Draft, string>>;
 
-function toDraft(product: AdminProduct): Draft {
+const EMPTY_DRAFT: Draft = {
+  name: "",
+  category: "",
+  description: "",
+  image_url: "",
+  original_price: "",
+  selling_price: "",
+  display_order: "",
+  is_active: true,
+};
+
+function toDraft(product: AdminProduct | null): Draft {
+  if (!product) return EMPTY_DRAFT;
+
   return {
     name: product.name,
     category: product.category ?? "",
@@ -55,7 +70,10 @@ function isHttpsUrl(value: string) {
   return /^https:\/\/\S+$/.test(value);
 }
 
-/** Aturan harus sama dengan admin_update_product di supabase/admin.sql. */
+/**
+ * Aturan harus sama dengan admin_update_product dan admin_create_product
+ * di supabase/admin.sql.
+ */
 function validateProductDraft(draft: Draft): {
   input: AdminProductInput | null;
   errors: DraftErrors;
@@ -128,6 +146,7 @@ const inputClass = (invalid: boolean, extra = "px-4 font-medium") =>
 export function ProductEditor({
   token,
   product,
+  brand,
   brandName,
   brandDiscount,
   categories,
@@ -136,7 +155,9 @@ export function ProductEditor({
   onSessionExpired,
 }: {
   token: string;
-  product: AdminProduct;
+  /** null = tambah produk baru ke brand ini. */
+  product: AdminProduct | null;
+  brand: BrandKey;
   brandName: string;
   /** discount_percent dari brand_settings. null = harga promo produk dipakai. */
   brandDiscount: number | null;
@@ -154,14 +175,16 @@ export function ProductEditor({
   const [brokenImage, setBrokenImage] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  const isNew = product === null;
   const { input, errors } = validateProductDraft(draft);
   const visibleErrors: DraftErrors = showErrors ? errors : {};
   const dirty = (Object.keys(draft) as (keyof Draft)[]).some(
     (key) => draft[key] !== initial[key],
   );
   const priceChanged =
-    draft.original_price !== initial.original_price ||
-    draft.selling_price !== initial.selling_price;
+    !isNew &&
+    (draft.original_price !== initial.original_price ||
+      draft.selling_price !== initial.selling_price);
 
   const original = Number(draft.original_price) || 0;
   const selling = Number(draft.selling_price) || 0;
@@ -183,7 +206,11 @@ export function ProductEditor({
     if (saving) return;
     if (
       dirty &&
-      !window.confirm("Perubahan belum disimpan. Tutup tanpa menyimpan?")
+      !window.confirm(
+        isNew
+          ? "Produk baru belum disimpan. Tutup dan buang isian?"
+          : "Perubahan belum disimpan. Tutup tanpa menyimpan?",
+      )
     ) {
       return;
     }
@@ -224,7 +251,9 @@ export function ProductEditor({
     setError("");
 
     try {
-      const saved = await adminUpdateProduct(token, product.id, input);
+      const saved = isNew
+        ? await adminCreateProduct(token, brand, input)
+        : await adminUpdateProduct(token, product.id, input);
       onSaved(saved);
     } catch (saveError) {
       if (saveError instanceof AdminAuthError) {
@@ -240,7 +269,7 @@ export function ProductEditor({
     }
   }
 
-  const titleId = `product-editor-title-${product.id}`;
+  const titleId = `product-editor-title-${product?.id ?? "new"}`;
 
   return (
     <div
@@ -260,13 +289,13 @@ export function ProductEditor({
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 md:px-6">
           <div className="min-w-0">
             <p className="truncate text-[11px] font-medium text-muted tabular-nums">
-              {brandName} · ID {product.id}
+              {isNew ? `${brandName} · Produk baru` : `${brandName} · ID ${product.id}`}
             </p>
             <h2
               id={titleId}
               className="truncate text-base font-bold tracking-[-0.01em] text-ink"
             >
-              Edit produk
+              {isNew ? "Tambah produk" : "Edit produk"}
             </h2>
           </div>
           <button
@@ -524,7 +553,15 @@ export function ProductEditor({
               </div>
             </div>
 
-            {product.has_options && (
+            {isNew && (
+              <p className="flex gap-2 rounded-2xl bg-surface-alt px-3 py-2.5 text-[11px] leading-4 text-secondary">
+                <Layers size={14} className="mt-px shrink-0" aria-hidden="true" />
+                Produk baru dibuat tanpa pilihan varian (ukuran, gula,
+                topping). Pembeli langsung memesan dengan harga di atas.
+              </p>
+            )}
+
+            {product?.has_options && (
               <p className="flex gap-2 rounded-2xl bg-surface-alt px-3 py-2.5 text-[11px] leading-4 text-secondary">
                 <Layers size={14} className="mt-px shrink-0" aria-hidden="true" />
                 Produk ini punya pilihan varian (ukuran, gula, topping, dll.).
@@ -555,7 +592,7 @@ export function ProductEditor({
                 className="flex h-12 flex-[2] items-center justify-center gap-2 rounded-full bg-primary text-sm font-bold text-on-primary shadow-primary transition hover:bg-primary-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-surface-alt disabled:text-muted disabled:shadow-none md:ml-auto md:flex-none md:px-8"
               >
                 {saving && <LoaderCircle size={16} className="animate-spin" />}
-                Simpan perubahan
+                {isNew ? "Tambah produk" : "Simpan perubahan"}
               </button>
             </div>
           </footer>

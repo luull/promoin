@@ -8,7 +8,7 @@ import {
   Store,
 } from "lucide-react";
 import Image from "next/image";
-import { ADMIN_WHATSAPP, whatsappUrl } from "../lib/contact";
+import { useAdminWhatsapp, whatsappUrl } from "../lib/contact";
 import { toLocalPhone } from "../utils/phone";
 
 const STEPS = [
@@ -29,6 +29,7 @@ export function SiteFooter({
   onOpenHistory: () => void;
 }) {
   const year = new Date().getFullYear();
+  const adminPhone = useAdminWhatsapp();
 
   return (
     <footer className="mx-auto mt-10 max-w-6xl px-4 md:mt-14">
@@ -49,11 +50,20 @@ export function SiteFooter({
               lalu ambil langsung di outlet pilihanmu.
             </p>
 
+            {/* Nomor dari tab Pengaturan admin. Selama dimuat, link belum aktif
+                agar pembeli tidak mengirim chat ke nomor lama. */}
             <a
-              href={whatsappUrl("Halo admin, saya butuh bantuan pesanan.")}
+              href={
+                adminPhone
+                  ? whatsappUrl(adminPhone, "Halo admin, saya butuh bantuan pesanan.")
+                  : undefined
+              }
               target="_blank"
               rel="noopener noreferrer"
-              className="mt-4 inline-flex h-11 items-center gap-2 rounded-full border-[1.5px] border-primary pl-1.5 pr-4 text-sm font-semibold text-ink transition hover:bg-primary-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+              aria-disabled={!adminPhone}
+              className={`mt-4 inline-flex h-11 items-center gap-2 rounded-full border-[1.5px] border-primary pl-1.5 pr-4 text-sm font-semibold text-ink transition hover:bg-primary-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
+                adminPhone ? "" : "pointer-events-none"
+              }`}
             >
               <span className="grid size-8 place-items-center rounded-full bg-primary text-on-primary">
                 <MessageCircle size={16} strokeWidth={2} />
@@ -62,9 +72,14 @@ export function SiteFooter({
                 <span className="text-[10px] font-medium text-muted">
                   Chat admin
                 </span>
-                <span className="tabular-nums">
-                  {toLocalPhone(ADMIN_WHATSAPP)}
-                </span>
+                {adminPhone ? (
+                  <span className="tabular-nums">{toLocalPhone(adminPhone)}</span>
+                ) : (
+                  <span
+                    className="my-0.5 block h-3.5 w-24 animate-pulse rounded-full bg-surface-alt"
+                    aria-label="Memuat nomor admin"
+                  />
+                )}
               </span>
             </a>
           </div>

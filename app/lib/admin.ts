@@ -98,6 +98,10 @@ const ADMIN_ERROR_MESSAGES: Record<string, string> = {
   INVALID_PRODUCT_PRICE:
     "Harga tidak valid. Harga promo harus antara Rp 1 dan harga normal.",
   INVALID_PRODUCT_ORDER: "Urutan tampil harus angka 0 sampai 100000.",
+  INVALID_PRODUCT_BRAND:
+    "Brand belum terdaftar di database. Jalankan ulang supabase/admin.sql.",
+  INVALID_ADMIN_PHONE:
+    "Nomor WhatsApp tidak valid. Gunakan nomor HP Indonesia, misalnya 0812xxxxxxxx.",
   PRODUCT_NOT_FOUND: "Produk tidak ditemukan. Muat ulang daftar produk.",
 };
 
@@ -225,6 +229,14 @@ export async function adminUpdateStoreSettings(
   });
 }
 
+/** phone boleh format bebas (08..., +62...), dinormalisasi di database. */
+export async function adminUpdateAdminWhatsapp(token: string, phone: string) {
+  return callAdminRpc<StoreSettings>("admin_update_admin_whatsapp", {
+    p_token: token,
+    p_phone: phone,
+  });
+}
+
 const ADMIN_PRODUCT_COLUMNS =
   "id, product_id, brand, name, description, image_url, category, original_price, selling_price, is_active, has_options, display_order";
 
@@ -269,6 +281,28 @@ export async function adminUpdateProduct(
   const row = await callAdminRpc<AdminProduct>("admin_update_product", {
     p_token: token,
     p_id: id,
+    p_name: input.name,
+    p_description: input.description,
+    p_category: input.category,
+    p_image_url: input.image_url,
+    p_original_price: input.original_price,
+    p_selling_price: input.selling_price,
+    p_is_active: input.is_active,
+    p_display_order: input.display_order,
+  });
+
+  return normalizeProduct(row);
+}
+
+/** Produk baru tanpa varian. Mengembalikan baris yang tersimpan (dengan id baru). */
+export async function adminCreateProduct(
+  token: string,
+  brand: BrandKey,
+  input: AdminProductInput,
+) {
+  const row = await callAdminRpc<AdminProduct>("admin_create_product", {
+    p_token: token,
+    p_brand: brand,
     p_name: input.name,
     p_description: input.description,
     p_category: input.category,

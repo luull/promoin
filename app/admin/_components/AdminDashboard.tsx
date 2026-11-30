@@ -19,8 +19,13 @@ import {
   adminListOrders,
 } from "../../lib/admin";
 import { BrandSettingsMap, getBrandSettings } from "../../lib/brandSettings";
-import { StoreSettings, getStoreSettings } from "../../lib/storeSettings";
+import {
+  DEFAULT_STORE_SETTINGS,
+  StoreSettings,
+  getStoreSettings,
+} from "../../lib/storeSettings";
 import { AdminFeeCard } from "./AdminFeeCard";
+import { AdminWhatsappCard } from "./AdminWhatsappCard";
 import { BrandKey, brands } from "../../types/products";
 import { BrandSettingCard } from "./BrandSettingCard";
 import { OrderList } from "./OrderList";
@@ -108,6 +113,15 @@ export function AdminDashboard({
   }, [token, period, statusFilter, reloadKey, onSessionExpired]);
 
   const reload = () => setReloadKey((key) => key + 1);
+
+  // Respons RPC bisa hanya berisi sebagian kolom (misalnya database belum
+  // diperbarui), jadi digabung dengan nilai yang sudah ada.
+  const mergeStoreSettings = (saved: Partial<StoreSettings>) =>
+    setStoreSettings((current) =>
+      current
+        ? { ...current, ...saved }
+        : { ...DEFAULT_STORE_SETTINGS, ...saved },
+    );
 
   const totals = dashboard?.totals;
   const counts = totals?.status_counts;
@@ -376,24 +390,34 @@ export function AdminDashboard({
         hidden={tab !== "settings"}
         className="mx-auto max-w-6xl px-4"
       >
-        <section className="mt-5" aria-labelledby="admin-fee-title">
+        <section className="mt-5" aria-labelledby="admin-store-title">
           <h2
-            id="admin-fee-title"
+            id="admin-store-title"
             className="text-base font-bold tracking-[-0.01em] text-ink"
           >
-            Fee admin
+            Toko
           </h2>
           <p className="mt-0.5 text-xs leading-5 text-secondary">
-            Biaya layanan yang ditambahkan ke setiap pesanan.
+            Fee layanan per pesanan dan nomor WhatsApp admin yang dihubungi
+            pembeli.
           </p>
-          <div className="mt-3 md:w-1/2 md:pr-1.5">
+          <div className="mt-3 grid items-start gap-3 md:grid-cols-2">
             <AdminFeeCard
               // Dipasang ulang sekali setelah data termuat agar isian ikut nilai tersimpan.
-              key={storeSettings ? "ready" : "loading"}
+              // Prefix beda per kartu karena keduanya bersaudara di grid yang sama.
+              key={storeSettings ? "fee-ready" : "fee-loading"}
               token={token}
               settings={storeSettings}
               loading={loading && !storeSettings}
-              onSaved={setStoreSettings}
+              onSaved={mergeStoreSettings}
+              onSessionExpired={onSessionExpired}
+            />
+            <AdminWhatsappCard
+              key={storeSettings ? "whatsapp-ready" : "whatsapp-loading"}
+              token={token}
+              settings={storeSettings}
+              loading={loading && !storeSettings}
+              onSaved={mergeStoreSettings}
               onSessionExpired={onSessionExpired}
             />
           </div>

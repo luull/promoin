@@ -7,6 +7,7 @@ import {
   Info,
   PackageSearch,
   Pencil,
+  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -69,6 +70,7 @@ export function ProductManager({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
 
   useEffect(() => {
@@ -141,12 +143,27 @@ export function ProductManager({
     );
   }
 
+  function addProduct(saved: AdminProduct) {
+    setProducts((current) => sortProducts([...current, saved]));
+    // Pastikan produk baru terlihat di daftar.
+    setQuery("");
+    setFilter("all");
+  }
+
+  function startCreate() {
+    setNotice("");
+    setError("");
+    setEditingId(null);
+    setCreating(true);
+  }
+
   function selectBrand(next: BrandKey) {
     if (next === brand) return;
     setBrand(next);
     setNotice("");
     setError("");
     setEditingId(null);
+    setCreating(false);
   }
 
   async function toggleActive(product: AdminProduct) {
@@ -183,16 +200,31 @@ export function ProductManager({
 
   return (
     <section className="mt-5" aria-labelledby="admin-products-title">
-      <h2
-        id="admin-products-title"
-        className="text-base font-bold tracking-[-0.01em] text-ink"
-      >
-        Produk
-      </h2>
-      <p className="mt-0.5 text-xs leading-5 text-secondary">
-        Ubah nama, gambar, harga, promo, dan status tampil produk. Perubahan
-        langsung berlaku di toko.
-      </p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2
+            id="admin-products-title"
+            className="text-base font-bold tracking-[-0.01em] text-ink"
+          >
+            Produk
+          </h2>
+          <p className="mt-0.5 text-xs leading-5 text-secondary">
+            Tambah produk baru, atau ubah nama, gambar, harga, promo, dan status
+            tampil produk. Perubahan langsung berlaku di toko.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={startCreate}
+          disabled={!ready}
+          className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-primary pl-3.5 pr-4 text-sm font-bold text-on-primary shadow-primary transition hover:bg-primary-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-screen disabled:cursor-not-allowed disabled:bg-surface-alt disabled:text-muted disabled:shadow-none"
+        >
+          <Plus size={17} strokeWidth={2.4} aria-hidden="true" />
+          <span>
+            Tambah<span className="hidden sm:inline"> produk</span>
+          </span>
+        </button>
+      </div>
 
       {/* ===== BRAND ===== */}
       <div
@@ -354,10 +386,19 @@ export function ProductManager({
                 ? `Belum ada produk ${brandInfo.name}`
                 : "Tidak ada produk yang cocok"}
             </p>
-            {products.length > 0 && (
+            {products.length > 0 ? (
               <p className="mt-1 text-xs text-muted">
                 Coba kata kunci atau filter lain.
               </p>
+            ) : (
+              <button
+                type="button"
+                onClick={startCreate}
+                className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-full bg-ink px-4 text-xs font-semibold text-white transition hover:bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+              >
+                <Plus size={15} strokeWidth={2.4} aria-hidden="true" />
+                Tambah produk pertama
+              </button>
             )}
           </div>
         )}
@@ -391,11 +432,35 @@ export function ProductManager({
         )}
       </div>
 
+      {creating && (
+        <ProductEditor
+          key={`new-${brand}`}
+          token={token}
+          product={null}
+          brand={brand}
+          brandName={brandInfo.name}
+          brandDiscount={brandDiscount}
+          categories={categories}
+          onClose={() => setCreating(false)}
+          onSaved={(saved) => {
+            addProduct(saved);
+            setCreating(false);
+            setNotice(
+              saved.is_active
+                ? `${saved.name} ditambahkan dan langsung tampil di toko.`
+                : `${saved.name} ditambahkan (disembunyikan dari toko).`,
+            );
+          }}
+          onSessionExpired={onSessionExpired}
+        />
+      )}
+
       {editing && (
         <ProductEditor
           key={editing.id}
           token={token}
           product={editing}
+          brand={brand}
           brandName={brandInfo.name}
           brandDiscount={brandDiscount}
           categories={categories}

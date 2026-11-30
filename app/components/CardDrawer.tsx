@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { CartItem } from "../types/cart";
 import { BrandKey, brands } from "../types/products";
 import { clearCart, getCart, removeFromCart } from "../utils/cart";
-import { ADMIN_WHATSAPP } from "../lib/contact";
+import { whatsappUrl } from "../lib/contact";
 import { createOrder } from "../lib/orders";
 import { DEFAULT_ADMIN_FEE, getStoreSettings } from "../lib/storeSettings";
 import { toLocalPhone } from "../utils/phone";
@@ -157,24 +157,29 @@ export function CartDrawer({
     text += `2. Bayar via QRIS\n`;
     text += `3. Pesanan diproses setelah pembayaran terverifikasi\n`;
 
-    return encodeURIComponent(text);
+    return text;
   };
 
   const handleCheckout = async (details: CheckoutDetails) => {
-    const { orderId, total, adminFee: chargedFee } = await createOrder({
-      name: details.name,
-      phone: details.phone,
-      items: cart,
-      outlets: details.outlets,
-    });
+    // Nomor admin diambil ulang saat checkout agar invoice selalu ke nomor
+    // terbaru di Pengaturan. Kalau gagal dimuat, dipakai nilai terakhir.
+    const [{ orderId, total, adminFee: chargedFee }, settings] =
+      await Promise.all([
+        createOrder({
+          name: details.name,
+          phone: details.phone,
+          items: cart,
+          outlets: details.outlets,
+        }),
+        getStoreSettings({ fresh: true }),
+      ]);
 
     const message = generateWhatsAppMessage(cart, details, {
       id: orderId,
       total,
       adminFee: chargedFee ?? adminFee,
     });
-    const phone = ADMIN_WHATSAPP;
-    const whatsappUrl = `https://api.whatsapp.com/send?phone=${phone}&text=${message}`;
+    const invoiceUrl = whatsappUrl(settings.admin_whatsapp, message);
 
     // Pesanan sudah tercatat, jadi keranjang dikosongkan agar tidak
     // ter-checkout dua kali. Pesan WhatsApp di atas sudah memakai isi lama.
@@ -193,7 +198,7 @@ export function CartDrawer({
       console.error("generateQRIS error:", error);
     }
 
-    setPayment({ orderId, total, qrImage, whatsappUrl });
+    setPayment({ orderId, total, qrImage, whatsappUrl: invoiceUrl });
     setCheckoutOpen(false);
   };
 

@@ -1,7 +1,30 @@
-/** Nomor WhatsApp admin (format 62...), dipakai untuk invoice dan footer. */
-export const ADMIN_WHATSAPP = "6281586298430";
+import { useEffect, useState } from "react";
+import { getStoreSettings } from "./storeSettings";
 
-export function whatsappUrl(text?: string) {
-  const base = `https://api.whatsapp.com/send?phone=${ADMIN_WHATSAPP}`;
+/**
+ * Link chat WhatsApp ke nomor admin (format 62...).
+ * Nomornya diatur admin di tab Pengaturan (store_settings.admin_whatsapp).
+ */
+export function whatsappUrl(phone: string, text?: string) {
+  const base = `https://api.whatsapp.com/send?phone=${phone}`;
   return text ? `${base}&text=${encodeURIComponent(text)}` : base;
+}
+
+/** Nomor WhatsApp admin dari pengaturan toko. null selama masih dimuat. */
+export function useAdminWhatsapp() {
+  const [phone, setPhone] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    getStoreSettings().then((settings) => {
+      if (!cancelled) setPhone(settings.admin_whatsapp);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return phone;
 }
