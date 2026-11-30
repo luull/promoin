@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowUpRight,
   House,
@@ -19,7 +19,9 @@ import {
   getRememberedOrderCount,
 } from "./lib/orderHistory";
 import { ProductSection } from "./components/ProductSection";
+import { PromoSection } from "./components/PromoSection";
 import { SiteFooter } from "./components/SiteFooter";
+import { usePromoIndex } from "./lib/usePromoIndex";
 import { BrandKey } from "./types/products";
 
 const CartBadge = dynamic(
@@ -29,6 +31,8 @@ const CartBadge = dynamic(
 
 export default function Home() {
   const [brand, setBrand] = useState<BrandKey>("fore");
+  const [searchQuery, setSearchQuery] = useState("");
+  const promo = usePromoIndex();
   const [openCart, setOpenCart] = useState(false);
   const [openHistory, setOpenHistory] = useState(false);
   const [orderCount, setOrderCount] = useState(() =>
@@ -60,6 +64,22 @@ export default function Home() {
 
     window.addEventListener(ORDERS_UPDATE_EVENT, handler);
     return () => window.removeEventListener(ORDERS_UPDATE_EVENT, handler);
+  }, []);
+
+  // Pindah brand menutup pencarian dan kembali ke menu brand itu.
+  const handleBrandChange = useCallback((next: BrandKey) => {
+    setBrand(next);
+    setSearchQuery("");
+  }, []);
+
+  // "Lihat semua promo": isi kolom cari dengan query setara lalu gulir ke sana.
+  const showAllPromos = useCallback((query: string) => {
+    setSearchQuery(query);
+    requestAnimationFrame(() => {
+      document
+        .getElementById("menu")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }, []);
 
   return (
@@ -154,13 +174,30 @@ export default function Home() {
         </div>
       </section>
 
+      {/* ================= SMART PROMO FINDER ================= */}
+      <PromoSection
+        index={promo.index}
+        status={promo.status}
+        onRetry={promo.retry}
+        onShowAll={showAllPromos}
+        onOpenCart={() => setOpenCart(true)}
+      />
+
       {/* ================= BRAND SELECTOR ================= */}
       <div id="brand" className="scroll-mt-4">
-        <BrandSelector onChange={setBrand} />
+        <BrandSelector onChange={handleBrandChange} />
       </div>
 
       {/* ================= PRODUCTS ================= */}
-      <ProductSection brand={brand} onOpenCart={() => setOpenCart(true)} />
+      <ProductSection
+        brand={brand}
+        query={searchQuery}
+        onQueryChange={setSearchQuery}
+        promoIndex={promo.index}
+        promoStatus={promo.status}
+        onRetryPromo={promo.retry}
+        onOpenCart={() => setOpenCart(true)}
+      />
 
       {/* ================= FOOTER ================= */}
       <SiteFooter

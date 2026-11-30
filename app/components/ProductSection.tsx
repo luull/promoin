@@ -1,28 +1,67 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Search, X } from "lucide-react";
 import { BrandKey, Product, brands } from "../types/products";
 import { ProductModal } from "./ProductModal";
+import { ProductCard } from "./ProductCard";
+import {
+  PromoFinderResults,
+  PromoSortTabs,
+  PromoSuggestionChips,
+} from "./PromoFinder";
 import { SkeletonCard } from "./skeleton/SkeletonCard";
-import { getProductsByBrand, searchProducts } from "../lib/catalog";
+import { getProductsByBrand } from "../lib/catalog";
+import {
+  PromoIndex,
+  PromoSort,
+  findPromos,
+  parsePromoQuery,
+} from "../lib/promoFinder";
+import { PromoIndexStatus } from "../lib/usePromoIndex";
 
 export function ProductSection({
   brand,
+  query,
+  onQueryChange,
+  promoIndex,
+  promoStatus,
+  onRetryPromo,
   onOpenCart,
 }: {
   brand: BrandKey;
+  /** Teks kolom cari. Disimpan di halaman agar section promo bisa mengisinya. */
+  query: string;
+  onQueryChange: (query: string) => void;
+  promoIndex: PromoIndex | null;
+  promoStatus: PromoIndexStatus;
+  onRetryPromo: () => void;
   onOpenCart: () => void;
 }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [loadedImages, setLoadedImages] = useState<Record<number, boolean>>({});
-  const [query, setQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<Product[]>([]);
-  const [loadingSearch, setLoadingSearch] = useState(false);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [selectedCategory, setSelectedCategory] =
     useState<string>("All Category");
+
+  // ===== Smart Promo Finder =====
+  // Urutan pilihan pembeli berlaku selama kata urutan di query
+  // ("termurah", "diskon terbesar") tidak berubah.
+  const [sortChoice, setSortChoice] = useState<{
+    sort: PromoSort;
+    basis: PromoSort | null;
+  } | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const deferredQuery = useDeferredValue(query);
+
+  // Pencarian dikosongkan (dari sini atau dari luar): urutan kembali default.
+  const [previousQuery, setPreviousQuery] = useState(query);
+  if (previousQuery !== query) {
+    setPreviousQuery(query);
+    if (!query.trim() && sortChoice) setSortChoice(null);
+  }
 
   const categories = [
     "All Category",
@@ -40,13 +79,10 @@ export function ProductSection({
         setLoadingProducts(true);
 
         setSelectedCategory("All Category");
-        setQuery("");
-        setSearchResults([]);
 
         const data = await getProductsByBrand(brand);
 
         setProducts(data);
-        setLoadedImages({});
       } catch (err) {
         console.error("Fetch error:", err);
       } finally {
@@ -57,48 +93,43 @@ export function ProductSection({
     fetchProducts();
   }, [brand]);
 
-  useEffect(() => {
-    const delay = setTimeout(async () => {
-      if (!query) {
-        setSearchResults([]);
-        return;
-      }
+  useEffect(
+    () => () => {
+      if (blurTimer.current) clearTimeout(blurTimer.current);
+    },
+    [],
+  );
 
-      try {
-        setLoadingSearch(true);
-
-        const data = await searchProducts(query);
-
-        setSearchResults(data);
-      } catch (err) {
-        console.error("Search error:", err);
-      } finally {
-        setLoadingSearch(false);
-      }
-    }, 400);
-
-    return () => clearTimeout(delay);
-  }, [query]);
-
-  const handleImageLoad = (id: number) => {
-    setLoadedImages((prev) => ({ ...prev, [id]: true }));
+  const pickSuggestion = (value: string) => {
+    onQueryChange(value);
+    inputRef.current?.blur();
   };
 
-  const getDiscount = (original: number, selling: number) => {
-    if (!original || !selling) return 0;
-    return Math.round(((original - selling) / original) * 100);
-  };
+  const parsedQuery = useMemo(
+    () => parsePromoQuery(deferredQuery, promoIndex?.locations),
+    [deferredQuery, promoIndex],
+  );
 
-  const isSearching = query.length > 0;
+  const activeSort: PromoSort =
+    sortChoice && sortChoice.basis === parsedQuery.sort
+      ? sortChoice.sort
+      : (parsedQuery.sort ?? "worth");
 
-  // presentational only
-  const visibleProducts = isSearching ? searchResults : filteredProducts;
+  const finderOutcome = useMemo(
+    () =>
+      promoIndex && deferredQuery.trim()
+        ? findPromos(promoIndex, parsedQuery, activeSort)
+        : null,
+    [promoIndex, deferredQuery, parsedQuery, activeSort],
+  );
+
+  const isSearching = query.trim().length > 0;
+  const showSuggestions = searchFocused && !isSearching;
   const brandName = brands.find((b) => b.id === brand)?.name ?? brand;
-  const isLoadingList = loadingProducts || loadingSearch;
 
   return (
-    <section className="mx-auto mt-6 max-w-6xl">
-      {/* ===== STICKY SEARCH + CATEGORY ===== */}
+    <section id="menu" className="mx-auto mt-6 max-w-6xl">
+      {/* ===== STICKY SEARCH + CATEGORY / SORT ===== */}
       <div className="sticky top-0 z-40 bg-screen/90 px-4 pb-3 pt-3 backdrop-blur-xl">
         <div className="relative md:max-w-md">
           <Search
@@ -109,18 +140,31 @@ export function ProductSection({
           />
 
           <input
+            ref={inputRef}
             type="text"
-            placeholder="Mau minum apa hari ini?"
+            enterKeyHint="search"
+            placeholder="Cari promo, misal: kopi di bawah 15rb"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => onQueryChange(e.target.value)}
+            onFocus={() => {
+              if (blurTimer.current) clearTimeout(blurTimer.current);
+              setSearchFocused(true);
+            }}
+            onBlur={() => {
+              // Jeda singkat agar ketukan pada chip saran tetap terbaca.
+              blurTimer.current = setTimeout(() => setSearchFocused(false), 150);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
             className="h-12 w-full rounded-full border border-border-subtle bg-surface pl-11 pr-12 text-sm text-ink shadow-card outline-none transition placeholder:text-muted focus:border-primary focus:ring-4 focus:ring-primary/20"
-            aria-label="Cari produk"
+            aria-label="Cari promo: menu, brand, harga, atau lokasi"
           />
 
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => onQueryChange("")}
               className="absolute right-2 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-full bg-surface-alt text-secondary transition hover:bg-ink hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               aria-label="Hapus pencarian produk"
             >
@@ -129,130 +173,93 @@ export function ProductSection({
           )}
         </div>
 
-        {!isSearching && (
-          <div
-            className="no-scrollbar -mx-4 mt-3 flex gap-2 overflow-x-auto px-4"
-            role="group"
-            aria-label="Filter kategori"
-          >
-            {categories.map((c) => {
-              const active = selectedCategory === c;
+        <div className="mt-3">
+          {isSearching ? (
+            <PromoSortTabs
+              value={activeSort}
+              onChange={(sort) =>
+                setSortChoice({ sort, basis: parsedQuery.sort })
+              }
+            />
+          ) : showSuggestions ? (
+            <PromoSuggestionChips onPick={pickSuggestion} />
+          ) : (
+            <div
+              className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4"
+              role="group"
+              aria-label="Filter kategori"
+            >
+              {categories.map((c) => {
+                const active = selectedCategory === c;
 
-              return (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setSelectedCategory(c)}
-                  aria-pressed={active}
-                  className={`h-9 shrink-0 whitespace-nowrap rounded-full px-4 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-screen ${
-                    active
-                      ? "bg-primary font-bold text-on-primary shadow-primary"
-                      : "bg-surface-alt font-medium text-secondary hover:bg-[#e8e8e8] hover:text-ink"
-                  }`}
-                >
-                  {c}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ===== LIST HEADER ===== */}
-      <div className="mb-3 mt-3 flex items-end justify-between gap-3 px-4">
-        <div className="min-w-0">
-          <h2 className="truncate text-base font-bold tracking-[-0.01em] text-ink">
-            {isSearching
-              ? `Hasil untuk "${query}"`
-              : selectedCategory === "All Category"
-                ? `Menu ${brandName}`
-                : selectedCategory}
-          </h2>
-          {isSearching && (
-            <p className="mt-0.5 text-[11px] text-muted">
-              Pencarian dari semua brand
-            </p>
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setSelectedCategory(c)}
+                    aria-pressed={active}
+                    className={`h-9 shrink-0 whitespace-nowrap rounded-full px-4 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-screen ${
+                      active
+                        ? "bg-primary font-bold text-on-primary shadow-primary"
+                        : "bg-surface-alt font-medium text-secondary hover:bg-[#e8e8e8] hover:text-ink"
+                    }`}
+                  >
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
-        {!isLoadingList && (
-          <span className="shrink-0 text-xs font-semibold text-primary-strong tabular-nums">
-            {visibleProducts.length} menu
-          </span>
-        )}
       </div>
 
-      {/* ===== PRODUCTS ===== */}
-      <div className="grid grid-cols-2 gap-x-3 gap-y-5 px-4 md:grid-cols-3 md:gap-x-4 lg:grid-cols-4">
-        {loadingProducts &&
-          Array.from({ length: 8 }).map((_, i) => <SkeletonCard key={i} />)}
+      {isSearching ? (
+        <PromoFinderResults
+          query={query}
+          parsed={parsedQuery}
+          sort={activeSort}
+          results={finderOutcome?.results ?? []}
+          outletCounts={finderOutcome?.outletCounts ?? null}
+          index={promoIndex}
+          status={promoStatus}
+          onRetry={onRetryPromo}
+          onQueryChange={onQueryChange}
+          onSelectProduct={setSelectedProduct}
+        />
+      ) : (
+        <>
+          {/* ===== LIST HEADER ===== */}
+          <div className="mb-3 mt-3 flex items-end justify-between gap-3 px-4">
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-bold tracking-[-0.01em] text-ink">
+                {selectedCategory === "All Category"
+                  ? `Menu ${brandName}`
+                  : selectedCategory}
+              </h2>
+            </div>
+            {!loadingProducts && (
+              <span className="shrink-0 text-xs font-semibold text-primary-strong tabular-nums">
+                {filteredProducts.length} menu
+              </span>
+            )}
+          </div>
 
-        {loadingSearch &&
-          Array.from({ length: 8 }).map((_, i) => (
-            <SkeletonCard key={`search-${i}`} />
-          ))}
+          {/* ===== PRODUCTS ===== */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-5 px-4 md:grid-cols-3 md:gap-x-4 lg:grid-cols-4">
+            {loadingProducts &&
+              Array.from({ length: 8 }).map((_, i) => <SkeletonCard key={i} />)}
 
-        {!loadingProducts &&
-          !loadingSearch &&
-          (isSearching ? searchResults : filteredProducts).map((p, i) => {
-            const isLoaded = loadedImages[p.id ?? i];
-
-            return (
-              <button
-                key={p.id ?? i}
-                type="button"
-                onClick={() => setSelectedProduct(p)}
-                className="group flex flex-col rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-4 focus-visible:ring-offset-screen"
-                aria-label={`Lihat detail ${p.name}`}
-              >
-                <div className="relative aspect-[4/5] w-full overflow-hidden rounded-[22px] bg-surface-alt">
-                  {!isLoaded && (
-                    <div className="absolute inset-0 animate-pulse bg-surface-alt" />
-                  )}
-
-                  <img
-                    src={p.image}
-                    alt=""
-                    onLoad={() => handleImageLoad(p.id ?? i)}
-                    className={`absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105 ${
-                      isLoaded ? "opacity-100" : "opacity-0"
-                    }`}
-                  />
-
-                  {p.price.original > p.price.selling && (
-                    <span className="absolute left-2.5 top-2.5 z-20 rounded-full bg-ink px-2 py-1 text-[10px] font-bold text-white tabular-nums md:text-xs">
-                      -{getDiscount(p.price.original, p.price.selling)}%
-                    </span>
-                  )}
-
-                  <span
-                    className="absolute right-2.5 top-2.5 z-20 grid size-8 place-items-center rounded-full bg-surface text-ink shadow-card transition group-hover:bg-primary group-hover:text-on-primary md:size-9"
-                    aria-hidden="true"
-                  >
-                    <Plus size={17} strokeWidth={2.2} />
-                  </span>
-                </div>
-
-                <div className="mt-2.5 px-1">
-                  <h3 className="line-clamp-2 text-[13px] font-semibold leading-[18px] text-ink md:text-sm md:leading-5">
-                    {p.name}
-                  </h3>
-
-                  <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
-                    <span className="text-sm font-bold text-ink md:text-base">
-                      Rp {p.price.selling.toLocaleString("id-ID")}
-                    </span>
-
-                    {p.price.original > p.price.selling && (
-                      <span className="text-[10px] text-muted line-through md:text-xs">
-                        Rp {p.price.original.toLocaleString("id-ID")}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-      </div>
+            {!loadingProducts &&
+              filteredProducts.map((p, i) => (
+                <ProductCard
+                  key={p.id ?? i}
+                  product={p}
+                  onSelect={setSelectedProduct}
+                />
+              ))}
+          </div>
+        </>
+      )}
 
       {/* MODAL */}
       {selectedProduct && (

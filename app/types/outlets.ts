@@ -13,3 +13,9 @@ export type Outlet = {
   opening_hours: string | null;
   phone: string | null;
 };
+
+/** Kolom outlet yang dipakai Smart Promo Finder untuk filter lokasi. */
+export type OutletLocation = Pick<
+  Outlet,
+  "brand" | "name" | "city_or_regency" | "city" | "regency" | "area" | "address"
+>;

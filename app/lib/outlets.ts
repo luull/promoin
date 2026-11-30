@@ -1,5 +1,5 @@
 import { BrandKey } from "../types/products";
-import { Outlet } from "../types/outlets";
+import { Outlet, OutletLocation } from "../types/outlets";
 import { getSupabaseClient } from "./supabase";
 
 const OUTLET_COLUMNS = `
@@ -28,4 +28,17 @@ export async function getOutletsByBrand(brand: BrandKey) {
   }
 
   return (data ?? []) as Outlet[];
+}
+
+/** Lokasi semua outlet (semua brand), untuk filter lokasi di Smart Promo Finder. */
+export async function getOutletLocations() {
+  const { data, error } = await getSupabaseClient()
+    .from("outlets")
+    .select("brand, name, city_or_regency, city, regency, area, address");
+
+  if (error) {
+    throw new Error(`Gagal memuat lokasi outlet: ${error.message}`);
+  }
+
+  return (data ?? []) as OutletLocation[];
 }

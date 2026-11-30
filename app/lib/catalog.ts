@@ -116,43 +116,25 @@ export async function getProductsByBrand(brand: BrandKey) {
   return (data as ProductRow[]).map((row) => toProduct(row, settings));
 }
 
-export async function searchProducts(query: string) {
-  const term = query.trim();
-
-  if (!term) {
-    return [];
-  }
-
-  const pattern = `%${term}%`;
-  const supabase = getSupabaseClient();
-  const [settings, nameResult, descriptionResult] = await Promise.all([
+/**
+ * Semua produk aktif dari brand yang tampil, dengan harga diskon brand.
+ * Dipakai Smart Promo Finder yang menyaring dan mengurutkan di browser
+ * (katalog masih ratusan baris, jadi cukup satu request).
+ */
+export async function getAllActiveProducts() {
+  const [settings, { data, error }] = await Promise.all([
     getBrandSettings(),
-    supabase
+    getSupabaseClient()
       .from("products")
       .select(PRODUCT_COLUMNS)
-      .eq("is_active", true)
-      .ilike("name", pattern),
-    supabase
-      .from("products")
-      .select(PRODUCT_COLUMNS)
-      .eq("is_active", true)
-      .ilike("description", pattern),
+      .eq("is_active", true),
   ]);
 
-  const error = nameResult.error ?? descriptionResult.error;
   if (error) {
-    throw new Error(`Failed to search products: ${error.message}`);
+    throw new Error(`Failed to load products: ${error.message}`);
   }
 
-  const uniqueRows = new Map<number, ProductRow>();
-  for (const row of [
-    ...((nameResult.data ?? []) as ProductRow[]),
-    ...((descriptionResult.data ?? []) as ProductRow[]),
-  ]) {
-    uniqueRows.set(row.id, row);
-  }
-
-  return sortProductRows([...uniqueRows.values()])
+  return sortProductRows((data ?? []) as ProductRow[])
     .filter((row) => isBrandVisible(settings, row.brand ?? ""))
     .map((row) => toProduct(row, settings));
 }
