@@ -29,6 +29,7 @@ import {
   formatDateTime,
   formatRupiah,
 } from "./format";
+import { CompleteOrderDialog } from "./CompleteOrderDialog";
 import { OrderTable } from "./OrderTable";
 
 const NEXT_ICON: Partial<Record<OrderStatus, React.ReactNode>> = {
@@ -78,11 +79,15 @@ export function OrderList({
     status: OrderStatus;
   } | null>(null);
   const [error, setError] = useState("");
+  // Pesanan yang sedang dibuka di dialog "Kirim info pengambilan".
+  const [completingId, setCompletingId] = useState<number | null>(null);
+  const completing = orders.find((order) => order.id === completingId);
 
   const activeFilter =
     STATUS_FILTERS.find((filter) => filter.id === statusFilter) ??
     STATUS_FILTERS[0];
 
+  /** true jika status berhasil diubah. */
   async function changeStatus(orderId: number, status: OrderStatus) {
     setPending({ id: orderId, status });
     setError("");
@@ -90,19 +95,30 @@ export function OrderList({
     try {
       await adminSetOrderStatus(token, orderId, status);
       onStatusChanged();
+      return true;
     } catch (changeError) {
       if (changeError instanceof AdminAuthError) {
         onSessionExpired();
-        return;
+        return false;
       }
       setError(
         changeError instanceof Error
           ? changeError.message
           : "Status pesanan gagal diubah.",
       );
+      return false;
     } finally {
       setPending(null);
     }
+  }
+
+  // "Tandai selesai" membuka dialog untuk kirim nomor pesanan outlet ke pembeli.
+  function handleStatusAction(orderId: number, status: OrderStatus) {
+    if (status === "done") {
+      setCompletingId(orderId);
+      return;
+    }
+    changeStatus(orderId, status);
   }
 
   return (
@@ -217,12 +233,25 @@ export function OrderList({
                   key={order.id}
                   order={order}
                   pending={pending}
-                  onChangeStatus={changeStatus}
+                  onChangeStatus={handleStatusAction}
                 />
               ))}
             </div>
           )}
         </div>
+      )}
+
+      {completing && (
+        <CompleteOrderDialog
+          key={completing.id}
+          order={completing}
+          onClose={() => setCompletingId(null)}
+          onComplete={async () => {
+            const ok = await changeStatus(completing.id, "done");
+            if (ok) setCompletingId(null);
+            return ok;
+          }}
+        />
       )}
     </>
   );
