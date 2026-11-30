@@ -12,7 +12,8 @@
 --
 -- Keamanan tanpa service role:
 --   - Semua tabel memakai RLS. Browser (publishable/anon key) hanya boleh MEMBACA
---     brand_settings. Tabel admin, sesi, dan pesanan tidak bisa diakses langsung.
+--     brand_settings, store_settings, dan products. Tabel admin, sesi, dan
+--     pesanan tidak bisa diakses langsung.
 --   - Perubahan hanya lewat fungsi RPC "security definer". Fungsi admin memeriksa
 --     token sesi di admin_sessions sebelum menulis data.
 --   - Password disimpan sebagai hash bcrypt. Token sesi disimpan sebagai hash SHA-256.
@@ -194,6 +195,20 @@ create policy "store_settings_public_read"
     to anon, authenticated
     using (true);
 
+-- Tabel products dibuat di luar skrip ini. Browser hanya boleh membaca
+-- (termasuk produk nonaktif, toko menyaringnya sendiri). Perubahan produk
+-- hanya lewat admin_update_product dan admin_set_product_active.
+alter table public.products enable row level security;
+revoke insert, update, delete, truncate on public.products from anon, authenticated;
+grant select on public.products to anon, authenticated;
+
+drop policy if exists "products_public_read" on public.products;
+create policy "products_public_read"
+    on public.products
+    for select
+    to anon, authenticated
+    using (true);
+
 -- ============================================================
 -- HELPER (schema private, tidak bisa dipanggil dari browser)
 -- ============================================================
@@ -273,7 +288,32 @@ begin
 end;
 $$;
 
+-- Bentuk data produk yang dikembalikan RPC admin. Harus sama dengan
+-- AdminProduct di app/lib/admin.ts.
+create or replace function private.product_json(p public.products)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+    select jsonb_build_object(
+        'id', p.id,
+        'product_id', p.product_id,
+        'brand', p.brand,
+        'name', p.name,
+        'description', p.description,
+        'image_url', p.image_url,
+        'category', p.category,
+        'original_price', p.original_price,
+        'selling_price', p.selling_price,
+        'is_active', p.is_active,
+        'has_options', p.has_options,
+        'display_order', p.display_order
+    );
+$$;
+
 revoke all on function private.token_hash(text) from public, anon, authenticated;
+revoke all on function private.product_json(public.products) from public, anon, authenticated;
 revoke all on function private.brand_selling_price(numeric, numeric, integer)
     from public, anon, authenticated;
 revoke all on function private.require_admin(text) from public, anon, authenticated;
@@ -458,6 +498,125 @@ end;
 $$;
 
 -- ============================================================
+-- RPC: PRODUK
+-- ============================================================
+
+-- Mengubah data produk. product_id, brand, dan has_options tidak diubah di sini
+-- karena terhubung ke product_options dan option_values.
+-- Aturan validasi harus sama dengan validateProductDraft() di
+-- app/admin/_components/ProductEditor.tsx.
+create or replace function public.admin_update_product(
+    p_token text,
+    p_id bigint,
+    p_name text,
+    p_description text,
+    p_category text,
+    p_image_url text,
+    p_original_price integer,
+    p_selling_price integer,
+    p_is_active boolean,
+    p_display_order integer
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    v_name text := trim(coalesce(p_name, ''));
+    v_description text := nullif(trim(coalesce(p_description, '')), '');
+    v_category text := nullif(trim(coalesce(p_category, '')), '');
+    v_image_url text := trim(coalesce(p_image_url, ''));
+    v_result jsonb;
+begin
+    perform private.require_admin(p_token);
+
+    if length(v_name) < 1 or length(v_name) > 120 then
+        raise exception 'INVALID_PRODUCT_NAME' using errcode = '22023';
+    end if;
+
+    if length(coalesce(v_description, '')) > 1000 then
+        raise exception 'INVALID_PRODUCT_DESCRIPTION' using errcode = '22023';
+    end if;
+
+    if length(coalesce(v_category, '')) > 60 then
+        raise exception 'INVALID_PRODUCT_CATEGORY' using errcode = '22023';
+    end if;
+
+    if v_image_url !~ '^https://[^[:space:]]+$' or length(v_image_url) > 1000 then
+        raise exception 'INVALID_PRODUCT_IMAGE' using errcode = '22023';
+    end if;
+
+    if p_original_price is null or p_original_price < 1 or p_original_price > 10000000
+       or p_selling_price is null or p_selling_price < 1
+       or p_selling_price > p_original_price then
+        raise exception 'INVALID_PRODUCT_PRICE' using errcode = '22023';
+    end if;
+
+    if p_display_order is not null and (p_display_order < 0 or p_display_order > 100000) then
+        raise exception 'INVALID_PRODUCT_ORDER' using errcode = '22023';
+    end if;
+
+    if p_is_active is null then
+        raise exception 'INVALID_INPUT' using errcode = '22023';
+    end if;
+
+    update public.products p
+       set name = v_name,
+           description = v_description,
+           category = v_category,
+           image_url = v_image_url,
+           original_price = p_original_price,
+           selling_price = p_selling_price,
+           is_active = p_is_active,
+           display_order = p_display_order
+     where p.id = p_id
+    returning private.product_json(p) into v_result;
+
+    if v_result is null then
+        raise exception 'PRODUCT_NOT_FOUND' using errcode = 'P0002';
+    end if;
+
+    return v_result;
+end;
+$$;
+
+-- Tampilkan atau sembunyikan satu produk tanpa mengubah data lainnya.
+create or replace function public.admin_set_product_active(
+    p_token text,
+    p_id bigint,
+    p_is_active boolean
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    v_result jsonb;
+begin
+    perform private.require_admin(p_token);
+
+    if p_is_active is null then
+        raise exception 'INVALID_INPUT' using errcode = '22023';
+    end if;
+
+    update public.products p
+       set is_active = p_is_active
+     where p.id = p_id
+    returning private.product_json(p) into v_result;
+
+    if v_result is null then
+        raise exception 'PRODUCT_NOT_FOUND' using errcode = 'P0002';
+    end if;
+
+    return v_result;
+end;
+$$;
+
+-- ============================================================
 -- RPC: DASHBOARD & PESANAN
 -- ============================================================
 
@@ -565,6 +724,135 @@ begin
 end;
 $$;
 
+-- Tabel "Semua" di admin: pencarian, filter brand/status, dan halaman.
+-- p_search cocok dengan nomor pesanan ("123" atau "#123"), nama pembeli,
+-- nomor HP (format bebas, minimal 4 digit), atau nama produk.
+-- p_brand: pesanan yang punya minimal satu item dari brand itu.
+-- Mengembalikan { total, orders }. total = jumlah semua yang cocok.
+-- p_limit maks. 5000 (dipakai export Excel, lihat MAX_ORDER_EXPORT di app/lib/admin.ts).
+create or replace function public.admin_search_orders(
+    p_token text,
+    p_from timestamptz default null,
+    p_status text default null,
+    p_brand text default null,
+    p_search text default null,
+    p_offset integer default 0,
+    p_limit integer default 20
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v_term text := nullif(lower(trim(coalesce(p_search, ''))), '');
+    v_digits text := regexp_replace(coalesce(p_search, ''), '[^0-9]', '', 'g');
+    v_order_id bigint;
+    v_phone text;
+    v_limit integer := least(greatest(coalesce(p_limit, 20), 1), 5000);
+    v_offset integer := greatest(coalesce(p_offset, 0), 0);
+    v_total bigint;
+    v_orders jsonb;
+begin
+    perform private.require_admin(p_token);
+
+    if v_term is not null and length(v_term) > 80 then
+        raise exception 'INVALID_INPUT' using errcode = '22023';
+    end if;
+
+    if v_term ~ '^#?[0-9]{1,15}$' then
+        v_order_id := ltrim(v_term, '#')::bigint;
+    end if;
+
+    -- "0812..." disimpan sebagai "62812...".
+    if length(v_digits) >= 4 then
+        v_phone := case
+            when v_digits like '0%' then '62' || substr(v_digits, 2)
+            else v_digits
+        end;
+    end if;
+
+    with filtered as (
+        select o.id, o.created_at
+          from public.orders o
+         where (p_from is null or o.created_at >= p_from)
+           and (p_status is null or o.status = p_status)
+           and (
+               p_brand is null
+               or exists (
+                   select 1
+                     from public.order_items i
+                    where i.order_id = o.id
+                      and i.brand = p_brand
+               )
+           )
+           and (
+               v_term is null
+               or o.id = v_order_id
+               -- position() dipakai agar % dan _ dari input tidak jadi wildcard.
+               or position(v_term in lower(o.customer_name)) > 0
+               or (v_phone is not null
+                   and position(v_phone in coalesce(o.customer_phone, '')) > 0)
+               or exists (
+                   select 1
+                     from public.order_items i
+                    where i.order_id = o.id
+                      and position(v_term in lower(i.name)) > 0
+               )
+           )
+    ),
+    page as (
+        select f.id
+          from filtered f
+         order by f.created_at desc, f.id desc
+         limit v_limit
+        offset v_offset
+    )
+    select (select count(*) from filtered),
+           (
+               select coalesce(
+                          jsonb_agg(to_jsonb(x) order by x.created_at desc, x.id desc),
+                          '[]'::jsonb
+                      )
+                 from (
+                     select o.id,
+                            o.customer_name,
+                            o.customer_phone,
+                            o.status,
+                            o.subtotal,
+                            o.admin_fee,
+                            o.total,
+                            o.outlets,
+                            o.created_at,
+                            (
+                                select coalesce(
+                                           jsonb_agg(
+                                               jsonb_build_object(
+                                                   'brand', i.brand,
+                                                   'name', i.name,
+                                                   'qty', i.qty,
+                                                   'unit_price', i.unit_price,
+                                                   'subtotal', i.subtotal,
+                                                   'options', i.options
+                                               )
+                                               order by i.id
+                                           ),
+                                           '[]'::jsonb
+                                       )
+                                  from public.order_items i
+                                 where i.order_id = o.id
+                            ) as items
+                       from public.orders o
+                       join page p on p.id = o.id
+                 ) x
+           )
+      into v_total, v_orders;
+
+    return jsonb_build_object('total', v_total, 'orders', v_orders);
+end;
+$$;
+
 create or replace function public.admin_set_order_status(
     p_token text,
     p_order_id bigint,
@@ -640,6 +928,7 @@ declare
     v_product_name text;
     v_original numeric;
     v_selling numeric;
+    v_active boolean;
     v_visible boolean;
     v_discount integer;
     v_option_price numeric;
@@ -648,6 +937,7 @@ declare
     v_lines jsonb := '[]'::jsonb;
     v_subtotal integer := 0;
     v_hidden text[] := '{}';
+    v_inactive text[] := '{}';
     v_changed text[] := '{}';
     v_outlets jsonb := '{}'::jsonb;
     v_outlet_key text;
@@ -683,13 +973,23 @@ begin
         v_qty := v_qty_raw::integer;
         v_product_id := (v_item ->> 'product_id')::bigint;
 
-        select p.product_id, p.brand, p.name, p.original_price, p.selling_price
-          into v_product_code, v_brand, v_product_name, v_original, v_selling
+        select p.product_id, p.brand, p.name, p.original_price, p.selling_price,
+               coalesce(p.is_active, false)
+          into v_product_code, v_brand, v_product_name, v_original, v_selling,
+               v_active
           from public.products p
          where p.id = v_product_id;
 
         if not found then
             return jsonb_build_object('ok', false, 'error', 'INVALID_ITEMS');
+        end if;
+
+        -- Produk yang disembunyikan admin tidak bisa dipesan lagi.
+        if not v_active then
+            if not (coalesce(v_product_name, '') = any (v_inactive)) then
+                v_inactive := array_append(v_inactive, coalesce(v_product_name, ''));
+            end if;
+            continue;
         end if;
 
         v_visible := true;
@@ -766,6 +1066,10 @@ begin
 
     if array_length(v_hidden, 1) > 0 then
         return jsonb_build_object('ok', false, 'error', 'BRAND_HIDDEN', 'brands', to_jsonb(v_hidden));
+    end if;
+
+    if array_length(v_inactive, 1) > 0 then
+        return jsonb_build_object('ok', false, 'error', 'PRODUCT_INACTIVE', 'items', to_jsonb(v_inactive));
     end if;
 
     if array_length(v_changed, 1) > 0 then
@@ -907,8 +1211,15 @@ revoke all on function public.admin_logout(text) from public;
 revoke all on function public.admin_me(text) from public;
 revoke all on function public.admin_update_brand(text, text, boolean, integer) from public;
 revoke all on function public.admin_update_store_settings(text, integer) from public;
+revoke all on function public.admin_update_product(
+    text, bigint, text, text, text, text, integer, integer, boolean, integer
+) from public;
+revoke all on function public.admin_set_product_active(text, bigint, boolean) from public;
 revoke all on function public.admin_dashboard(text, timestamptz) from public;
 revoke all on function public.admin_list_orders(text, text, timestamptz, integer) from public;
+revoke all on function public.admin_search_orders(
+    text, timestamptz, text, text, text, integer, integer
+) from public;
 revoke all on function public.admin_set_order_status(text, bigint, text) from public;
 revoke all on function public.create_order(text, text, jsonb, jsonb) from public;
 revoke all on function public.get_customer_orders(text[]) from public;
@@ -918,8 +1229,15 @@ grant execute on function public.admin_logout(text) to anon, authenticated;
 grant execute on function public.admin_me(text) to anon, authenticated;
 grant execute on function public.admin_update_brand(text, text, boolean, integer) to anon, authenticated;
 grant execute on function public.admin_update_store_settings(text, integer) to anon, authenticated;
+grant execute on function public.admin_update_product(
+    text, bigint, text, text, text, text, integer, integer, boolean, integer
+) to anon, authenticated;
+grant execute on function public.admin_set_product_active(text, bigint, boolean) to anon, authenticated;
 grant execute on function public.admin_dashboard(text, timestamptz) to anon, authenticated;
 grant execute on function public.admin_list_orders(text, text, timestamptz, integer) to anon, authenticated;
+grant execute on function public.admin_search_orders(
+    text, timestamptz, text, text, text, integer, integer
+) to anon, authenticated;
 grant execute on function public.admin_set_order_status(text, bigint, text) to anon, authenticated;
 grant execute on function public.create_order(text, text, jsonb, jsonb) to anon, authenticated;
 grant execute on function public.get_customer_orders(text[]) to anon, authenticated;

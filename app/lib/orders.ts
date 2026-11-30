@@ -22,6 +22,7 @@ type CreateOrderResult =
         | "INVALID_OPTIONS"
         | "INVALID_OUTLET"
         | "BRAND_HIDDEN"
+        | "PRODUCT_INACTIVE"
         | "PRICE_CHANGED";
       brands?: string[];
       items?: string[];
@@ -35,6 +36,8 @@ function toMessage(result: Extract<CreateOrderResult, { ok: false }>) {
   switch (result.error) {
     case "BRAND_HIDDEN":
       return `${(result.brands ?? []).map(brandLabel).join(", ")} sedang tidak tersedia. Hapus menunya dari keranjang dulu.`;
+    case "PRODUCT_INACTIVE":
+      return `${(result.items ?? []).join(", ")} sedang tidak tersedia. Hapus menunya dari keranjang dulu.`;
     case "PRICE_CHANGED":
       return `Harga ${(result.items ?? []).join(", ")} sudah berubah. Hapus menu tersebut lalu tambahkan lagi agar harganya terbaru.`;
     case "INVALID_NAME":

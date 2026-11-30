@@ -51,6 +51,34 @@ export type AdminOrder = {
   }[];
 };
 
+/** Baris tabel products apa adanya, tanpa diskon brand. */
+export type AdminProduct = {
+  id: number;
+  product_id: string;
+  brand: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  category: string | null;
+  original_price: number;
+  selling_price: number;
+  is_active: boolean;
+  has_options: boolean;
+  /** null = urutan bawaan (di belakang produk yang punya urutan). */
+  display_order: number | null;
+};
+
+export type AdminProductInput = {
+  name: string;
+  description: string;
+  category: string;
+  image_url: string;
+  original_price: number;
+  selling_price: number;
+  is_active: boolean;
+  display_order: number | null;
+};
+
 /** Sesi tidak valid atau kedaluwarsa. Halaman admin kembali ke login. */
 export class AdminAuthError extends Error {
   constructor() {
@@ -60,6 +88,18 @@ export class AdminAuthError extends Error {
 }
 
 const SESSION_KEY = "promoin_admin_session";
+
+/** Pesan untuk exception yang dilempar fungsi admin di supabase/admin.sql. */
+const ADMIN_ERROR_MESSAGES: Record<string, string> = {
+  INVALID_PRODUCT_NAME: "Nama produk wajib diisi, maksimal 120 karakter.",
+  INVALID_PRODUCT_DESCRIPTION: "Deskripsi maksimal 1000 karakter.",
+  INVALID_PRODUCT_CATEGORY: "Kategori maksimal 60 karakter.",
+  INVALID_PRODUCT_IMAGE: "URL gambar harus diawali https://.",
+  INVALID_PRODUCT_PRICE:
+    "Harga tidak valid. Harga promo harus antara Rp 1 dan harga normal.",
+  INVALID_PRODUCT_ORDER: "Urutan tampil harus angka 0 sampai 100000.",
+  PRODUCT_NOT_FOUND: "Produk tidak ditemukan. Muat ulang daftar produk.",
+};
 
 export function loadAdminSession(): AdminSession | null {
   if (typeof window === "undefined") return null;
@@ -101,6 +141,13 @@ async function callAdminRpc<T>(fn: string, params: Record<string, unknown>) {
       throw new Error(
         "Fungsi admin belum ada di database. Jalankan supabase/admin.sql di Supabase SQL Editor.",
       );
+    }
+
+    const known = Object.keys(ADMIN_ERROR_MESSAGES).find((key) =>
+      error.message?.includes(key),
+    );
+    if (known) {
+      throw new Error(ADMIN_ERROR_MESSAGES[known]);
     }
 
     if (error.code === "23514") {
@@ -178,6 +225,77 @@ export async function adminUpdateStoreSettings(
   });
 }
 
+const ADMIN_PRODUCT_COLUMNS =
+  "id, product_id, brand, name, description, image_url, category, original_price, selling_price, is_active, has_options, display_order";
+
+/**
+ * Semua produk satu brand, termasuk yang nonaktif. Urutan sama dengan toko.
+ * Tabel products boleh dibaca publik, jadi tidak perlu token.
+ */
+export async function adminListProducts(brand: BrandKey) {
+  const { data, error } = await getSupabaseClient()
+    .from("products")
+    .select(ADMIN_PRODUCT_COLUMNS)
+    .eq("brand", brand)
+    .order("display_order", { ascending: true, nullsFirst: false })
+    .order("id", { ascending: true });
+
+  if (error) {
+    console.error("adminListProducts error:", error);
+    throw new Error("Daftar produk gagal dimuat. Coba lagi sebentar.");
+  }
+
+  return ((data ?? []) as AdminProduct[]).map(normalizeProduct);
+}
+
+/** Kolom di database bisa null; samakan default-nya dengan toProduct() di catalog.ts. */
+function normalizeProduct(row: AdminProduct): AdminProduct {
+  return {
+    ...row,
+    product_id: row.product_id ?? "",
+    name: row.name ?? "",
+    original_price: Number(row.original_price ?? 0),
+    selling_price: Number(row.selling_price ?? 0),
+    is_active: row.is_active ?? false,
+    has_options: row.has_options ?? false,
+  };
+}
+
+export async function adminUpdateProduct(
+  token: string,
+  id: number,
+  input: AdminProductInput,
+) {
+  const row = await callAdminRpc<AdminProduct>("admin_update_product", {
+    p_token: token,
+    p_id: id,
+    p_name: input.name,
+    p_description: input.description,
+    p_category: input.category,
+    p_image_url: input.image_url,
+    p_original_price: input.original_price,
+    p_selling_price: input.selling_price,
+    p_is_active: input.is_active,
+    p_display_order: input.display_order,
+  });
+
+  return normalizeProduct(row);
+}
+
+export async function adminSetProductActive(
+  token: string,
+  id: number,
+  isActive: boolean,
+) {
+  const row = await callAdminRpc<AdminProduct>("admin_set_product_active", {
+    p_token: token,
+    p_id: id,
+    p_is_active: isActive,
+  });
+
+  return normalizeProduct(row);
+}
+
 export async function adminDashboard(token: string, from: Date | null) {
   return callAdminRpc<DashboardData>("admin_dashboard", {
     p_token: token,
@@ -196,6 +314,42 @@ export async function adminListOrders(
     p_from: from?.toISOString() ?? null,
     p_limit: 50,
   });
+}
+
+/** Batas p_limit di admin_search_orders (supabase/admin.sql), dipakai export. */
+export const MAX_ORDER_EXPORT = 5000;
+
+export type OrderSearchFilters = {
+  from: Date | null;
+  status: OrderStatus | null;
+  brand: BrandKey | null;
+  /** Nomor pesanan, nama pembeli, nomor HP, atau nama produk. */
+  search: string;
+};
+
+export type AdminOrderPage = {
+  /** Jumlah semua pesanan yang cocok dengan filter, bukan hanya halaman ini. */
+  total: number;
+  orders: AdminOrder[];
+};
+
+export async function adminSearchOrders(
+  token: string,
+  filters: OrderSearchFilters,
+  offset: number,
+  limit: number,
+) {
+  const page = await callAdminRpc<AdminOrderPage>("admin_search_orders", {
+    p_token: token,
+    p_from: filters.from?.toISOString() ?? null,
+    p_status: filters.status,
+    p_brand: filters.brand,
+    p_search: filters.search.trim() || null,
+    p_offset: offset,
+    p_limit: limit,
+  });
+
+  return { total: Number(page?.total ?? 0), orders: page?.orders ?? [] };
 }
 
 export async function adminSetOrderStatus(

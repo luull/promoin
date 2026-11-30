@@ -99,6 +99,8 @@ export async function getProductsByBrand(brand: BrandKey) {
       .from("products")
       .select(PRODUCT_COLUMNS)
       .eq("brand", brand)
+      // Produk yang disembunyikan admin tidak tampil di toko.
+      .eq("is_active", true)
       .order("display_order", { ascending: true, nullsFirst: false })
       .order("id", { ascending: true }),
   ]);
@@ -125,10 +127,15 @@ export async function searchProducts(query: string) {
   const supabase = getSupabaseClient();
   const [settings, nameResult, descriptionResult] = await Promise.all([
     getBrandSettings(),
-    supabase.from("products").select(PRODUCT_COLUMNS).ilike("name", pattern),
     supabase
       .from("products")
       .select(PRODUCT_COLUMNS)
+      .eq("is_active", true)
+      .ilike("name", pattern),
+    supabase
+      .from("products")
+      .select(PRODUCT_COLUMNS)
+      .eq("is_active", true)
       .ilike("description", pattern),
   ]);
 

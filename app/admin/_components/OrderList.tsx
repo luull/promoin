@@ -22,12 +22,14 @@ import { BrandKey, brands } from "../../types/products";
 import { toLocalPhone } from "../../utils/phone";
 import {
   ORDER_STEPS,
+  Period,
   STATUS_FILTERS,
   STATUS_FLOW,
   STATUS_META,
   formatDateTime,
   formatRupiah,
 } from "./format";
+import { OrderTable } from "./OrderTable";
 
 const NEXT_ICON: Partial<Record<OrderStatus, React.ReactNode>> = {
   paid: <BadgeCheck size={17} strokeWidth={2} />,
@@ -51,6 +53,8 @@ export function OrderList({
   orders,
   loading,
   counts,
+  period,
+  reloadKey,
   statusFilter,
   onFilterChange,
   onStatusChanged,
@@ -60,6 +64,10 @@ export function OrderList({
   orders: AdminOrder[];
   loading: boolean;
   counts?: Partial<Record<OrderStatus, number>>;
+  /** Periode aktif, dipakai tabel "Semua" (pencarian dan export Excel). */
+  period: Period;
+  /** Naik saat dashboard dimuat ulang, agar tabel "Semua" ikut segar. */
+  reloadKey: number;
   statusFilter: OrderStatus | "all";
   onFilterChange: (status: OrderStatus | "all") => void;
   onStatusChanged: () => void;
@@ -155,53 +163,67 @@ export function OrderList({
         </p>
       )}
 
+      {/* ===== TABEL (filter "Semua") ===== */}
+      {statusFilter === "all" && (
+        <div className="mt-4">
+          <OrderTable
+            token={token}
+            period={period}
+            reloadKey={reloadKey}
+            onSessionExpired={onSessionExpired}
+          />
+        </div>
+      )}
+
       {/* ===== LIST ===== */}
-      <div className="mt-4">
-        {loading && orders.length === 0 && (
-          <div
-            className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
-            aria-hidden="true"
-          >
-            {Array.from({ length: 3 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-64 animate-pulse rounded-[24px] bg-surface shadow-card"
-              />
-            ))}
-          </div>
-        )}
+      {statusFilter !== "all" && (
+        <div className="mt-4">
+          {loading && orders.length === 0 && (
+            <div
+              className="grid gap-3 md:grid-cols-2 xl:grid-cols-3"
+              aria-hidden="true"
+            >
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-64 animate-pulse rounded-[24px] bg-surface shadow-card"
+                />
+              ))}
+            </div>
+          )}
 
-        {!loading && orders.length === 0 && (
-          <div className="flex min-h-48 flex-col items-center justify-center rounded-[24px] bg-surface p-6 text-center shadow-card">
-            <span className="grid size-12 place-items-center rounded-full bg-primary-light text-primary-strong">
-              <ReceiptText size={22} strokeWidth={1.8} />
-            </span>
-            <p className="mt-3 text-sm font-semibold text-ink">
-              Tidak ada pesanan &quot;{activeFilter.label}&quot;
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              Coba pilih status atau periode lain.
-            </p>
-          </div>
-        )}
+          {!loading && orders.length === 0 && (
+            <div className="flex min-h-48 flex-col items-center justify-center rounded-[24px] bg-surface p-6 text-center shadow-card">
+              <span className="grid size-12 place-items-center rounded-full bg-primary-light text-primary-strong">
+                <ReceiptText size={22} strokeWidth={1.8} />
+              </span>
+              <p className="mt-3 text-sm font-semibold text-ink">
+                Tidak ada pesanan &quot;{activeFilter.label}&quot;
+              </p>
+              <p className="mt-1 text-xs text-muted">
+                Coba pilih status atau periode lain.
+              </p>
+            </div>
+          )}
 
-        {orders.length > 0 && (
-          <div
-            className={`grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3 ${
-              loading ? "opacity-60" : ""
-            }`}
-          >
-            {orders.map((order) => (
-              <OrderCard
-                key={order.id}
-                order={order}
-                pending={pending}
-                onChangeStatus={changeStatus}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+          {orders.length > 0 && (
+            <div
+              className={`grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3 ${
+                loading ? "opacity-60" : ""
+              }`}
+            >
+              {orders.map((order) => (
+                <OrderCard
+                  key={order.id}
+                  order={order}
+                  pending={pending}
+                  onChangeStatus={changeStatus}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }

@@ -5,6 +5,7 @@ import {
   ClipboardList,
   Coffee,
   LogOut,
+  Package,
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
@@ -23,9 +24,10 @@ import { AdminFeeCard } from "./AdminFeeCard";
 import { BrandKey, brands } from "../../types/products";
 import { BrandSettingCard } from "./BrandSettingCard";
 import { OrderList } from "./OrderList";
+import { ProductManager } from "./ProductManager";
 import { PERIODS, Period, formatRupiah, periodStart } from "./format";
 
-type Tab = "orders" | "settings";
+type Tab = "orders" | "products" | "settings";
 
 export function AdminDashboard({
   session,
@@ -37,6 +39,8 @@ export function AdminDashboard({
   onSessionExpired: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("orders");
+  // Produk baru dimuat saat tab Produk pertama kali dibuka.
+  const [productsOpened, setProductsOpened] = useState(false);
   const [period, setPeriod] = useState<Period>("30d");
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("new");
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
@@ -140,6 +144,11 @@ export function AdminDashboard({
       badge: actionCount,
     },
     {
+      id: "products",
+      label: "Produk",
+      icon: <Package size={16} strokeWidth={2} />,
+    },
+    {
       id: "settings",
       label: "Pengaturan",
       icon: <SlidersHorizontal size={16} strokeWidth={2} />,
@@ -197,7 +206,7 @@ export function AdminDashboard({
           <div
             role="tablist"
             aria-label="Menu admin"
-            className="mt-4 grid grid-cols-2 gap-1 rounded-full bg-surface-alt p-1 md:w-[420px]"
+            className="mt-4 grid grid-cols-3 gap-1 rounded-full bg-surface-alt p-1 md:w-[520px]"
           >
             {tabs.map((item) => {
               const active = tab === item.id;
@@ -210,8 +219,11 @@ export function AdminDashboard({
                   role="tab"
                   aria-selected={active}
                   aria-controls={`admin-panel-${item.id}`}
-                  onClick={() => setTab(item.id)}
-                  className={`flex h-10 items-center justify-center gap-2 rounded-full text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  onClick={() => {
+                    setTab(item.id);
+                    if (item.id === "products") setProductsOpened(true);
+                  }}
+                  className={`flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-full text-xs transition sm:gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                     active
                       ? "bg-surface font-bold text-ink shadow-card"
                       : "font-medium text-secondary hover:text-ink"
@@ -231,8 +243,11 @@ export function AdminDashboard({
         </div>
       </header>
 
-      {/* ===== PERIOD (berlaku untuk kedua tab) ===== */}
-      <div className="mx-auto mt-4 flex max-w-6xl items-center gap-3 px-4">
+      {/* ===== PERIOD (tab Pesanan & Pengaturan; produk tidak bergantung periode) ===== */}
+      <div
+        className="mx-auto mt-4 flex max-w-6xl items-center gap-3 px-4"
+        hidden={tab === "products"}
+      >
         <span className="shrink-0 text-xs font-medium text-muted">Periode</span>
         <div
           className="no-scrollbar -mr-4 flex gap-2 overflow-x-auto pr-4"
@@ -325,12 +340,32 @@ export function AdminDashboard({
             orders={orders}
             loading={loading}
             counts={counts}
+            period={period}
+            reloadKey={reloadKey}
             statusFilter={statusFilter}
             onFilterChange={setStatusFilter}
             onStatusChanged={reload}
             onSessionExpired={onSessionExpired}
           />
         </section>
+      </div>
+
+      {/* ===== TAB: PRODUK ===== */}
+      <div
+        id="admin-panel-products"
+        role="tabpanel"
+        aria-labelledby="admin-tab-products"
+        hidden={tab !== "products"}
+        className="mx-auto max-w-6xl px-4"
+      >
+        {productsOpened && (
+          <ProductManager
+            token={token}
+            brandSettings={settings}
+            reloadKey={reloadKey}
+            onSessionExpired={onSessionExpired}
+          />
+        )}
       </div>
 
       {/* ===== TAB: PENGATURAN ===== */}
