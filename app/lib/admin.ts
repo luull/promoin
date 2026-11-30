@@ -68,6 +68,33 @@ export type AdminProduct = {
   display_order: number | null;
 };
 
+export type AdminOptionValue = {
+  id: string;
+  value: string;
+  /** Harga tambahan (price_modifier). */
+  price: number;
+  display_order: number | null;
+};
+
+/** Satu grup pilihan (Size, Sugar, Topping, ...). Sama dengan private.product_options_json. */
+export type AdminProductOption = {
+  id: string;
+  name: string;
+  /** radio / select = pilih satu, checkbox = boleh lebih dari satu. */
+  input_type: string;
+  is_required: boolean;
+  max_selections: number | null;
+  display_order: number | null;
+  values: AdminOptionValue[];
+};
+
+/** Keadaan akhir grup yang dipertahankan. Grup/pilihan yang tidak dikirim dihapus. */
+export type AdminProductOptionsInput = {
+  id: string;
+  is_required: boolean;
+  values: { id: string; price: number }[];
+}[];
+
 export type AdminProductInput = {
   name: string;
   description: string;
@@ -100,6 +127,10 @@ const ADMIN_ERROR_MESSAGES: Record<string, string> = {
   INVALID_PRODUCT_ORDER: "Urutan tampil harus angka 0 sampai 100000.",
   INVALID_PRODUCT_BRAND:
     "Brand belum terdaftar di database. Jalankan ulang supabase/admin.sql.",
+  INVALID_PRODUCT_OPTIONS:
+    "Data pilihan sudah berubah. Tutup lalu buka lagi produk ini, kemudian ulangi.",
+  INVALID_OPTION_PRICE:
+    "Harga tambahan pilihan harus angka bulat 0 sampai Rp 1.000.000.",
   INVALID_ADMIN_PHONE:
     "Nomor WhatsApp tidak valid. Gunakan nomor HP Indonesia, misalnya 0812xxxxxxxx.",
   PRODUCT_NOT_FOUND: "Produk tidak ditemukan. Muat ulang daftar produk.",
@@ -314,6 +345,91 @@ export async function adminCreateProduct(
   });
 
   return normalizeProduct(row);
+}
+
+/**
+ * Semua grup pilihan satu produk beserta isinya, urut seperti di toko.
+ * Tabel pilihan boleh dibaca publik, jadi tidak perlu token.
+ * productCode = products.product_id (bukan id angka).
+ */
+export async function adminListProductOptions(productCode: string) {
+  const supabase = getSupabaseClient();
+  const { data: optionRows, error: optionError } = await supabase
+    .from("product_options")
+    .select("id, name, input_type, is_required, max_selections, display_order")
+    .eq("product_id", productCode)
+    .order("display_order", { ascending: true, nullsFirst: false });
+
+  if (optionError) {
+    console.error("adminListProductOptions error:", optionError);
+    throw new Error("Pilihan produk gagal dimuat. Coba lagi sebentar.");
+  }
+
+  const options = (optionRows ?? []) as Omit<AdminProductOption, "values">[];
+  if (options.length === 0) return [];
+
+  const { data: valueRows, error: valueError } = await supabase
+    .from("option_values")
+    .select("id, option_id, value, price_modifier, display_order")
+    .in(
+      "option_id",
+      options.map((option) => option.id),
+    )
+    .order("display_order", { ascending: true, nullsFirst: false });
+
+  if (valueError) {
+    console.error("adminListProductOptions error:", valueError);
+    throw new Error("Pilihan produk gagal dimuat. Coba lagi sebentar.");
+  }
+
+  const valuesByOption = new Map<string, AdminOptionValue[]>();
+  for (const row of (valueRows ?? []) as {
+    id: string;
+    option_id: string;
+    value: string | null;
+    price_modifier: number | null;
+    display_order: number | null;
+  }[]) {
+    const list = valuesByOption.get(row.option_id) ?? [];
+    list.push({
+      id: row.id,
+      value: row.value ?? "",
+      price: Number(row.price_modifier ?? 0),
+      display_order: row.display_order,
+    });
+    valuesByOption.set(row.option_id, list);
+  }
+
+  return options.map(
+    (option): AdminProductOption => ({
+      ...option,
+      name: option.name ?? "",
+      input_type: option.input_type ?? "radio",
+      is_required: option.is_required ?? false,
+      values: valuesByOption.get(option.id) ?? [],
+    }),
+  );
+}
+
+/** Menyimpan pilihan produk. Mengembalikan produk (has_options terbaru) dan pilihannya. */
+export async function adminSaveProductOptions(
+  token: string,
+  productId: number,
+  options: AdminProductOptionsInput,
+) {
+  const result = await callAdminRpc<{
+    product: AdminProduct;
+    options: AdminProductOption[];
+  }>("admin_save_product_options", {
+    p_token: token,
+    p_product_id: productId,
+    p_options: options,
+  });
+
+  return {
+    product: normalizeProduct(result.product),
+    options: result.options ?? [],
+  };
 }
 
 export async function adminSetProductActive(

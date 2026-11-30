@@ -211,7 +211,8 @@ create policy "store_settings_public_read"
 
 -- Tabel products dibuat di luar skrip ini. Browser hanya boleh membaca
 -- (termasuk produk nonaktif, toko menyaringnya sendiri). Perubahan produk
--- hanya lewat admin_update_product dan admin_set_product_active.
+-- hanya lewat admin_create_product, admin_update_product,
+-- admin_set_product_active, dan admin_save_product_options.
 alter table public.products enable row level security;
 revoke insert, update, delete, truncate on public.products from anon, authenticated;
 grant select on public.products to anon, authenticated;
@@ -219,6 +220,28 @@ grant select on public.products to anon, authenticated;
 drop policy if exists "products_public_read" on public.products;
 create policy "products_public_read"
     on public.products
+    for select
+    to anon, authenticated
+    using (true);
+
+-- Pilihan produk (ukuran, gula, topping, dll.) juga dibuat di luar skrip ini.
+-- Browser hanya boleh membaca. Perubahan hanya lewat admin_save_product_options.
+alter table public.product_options enable row level security;
+alter table public.option_values enable row level security;
+revoke insert, update, delete, truncate on public.product_options, public.option_values
+    from anon, authenticated;
+grant select on public.product_options, public.option_values to anon, authenticated;
+
+drop policy if exists "product_options_public_read" on public.product_options;
+create policy "product_options_public_read"
+    on public.product_options
+    for select
+    to anon, authenticated
+    using (true);
+
+drop policy if exists "option_values_public_read" on public.option_values;
+create policy "option_values_public_read"
+    on public.option_values
     for select
     to anon, authenticated
     using (true);
@@ -354,8 +377,52 @@ as $$
     );
 $$;
 
+-- Semua grup pilihan satu produk beserta isinya. Harus sama dengan
+-- AdminProductOption di app/lib/admin.ts.
+-- ::text dipakai agar cocok baik kolomnya bertipe uuid maupun text.
+create or replace function private.product_options_json(p_product_code text)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+    select coalesce(
+               jsonb_agg(
+                   jsonb_build_object(
+                       'id', po.id,
+                       'name', po.name,
+                       'input_type', po.input_type,
+                       'is_required', coalesce(po.is_required, false),
+                       'max_selections', po.max_selections,
+                       'display_order', po.display_order,
+                       'values', coalesce(
+                           (
+                               select jsonb_agg(
+                                          jsonb_build_object(
+                                              'id', ov.id,
+                                              'value', ov.value,
+                                              'price', coalesce(ov.price_modifier, 0),
+                                              'display_order', ov.display_order
+                                          )
+                                          order by ov.display_order nulls last, ov.value
+                                      )
+                                 from public.option_values ov
+                                where ov.option_id = po.id
+                           ),
+                           '[]'::jsonb
+                       )
+                   )
+                   order by po.display_order nulls last, po.name
+               ),
+               '[]'::jsonb
+           )
+      from public.product_options po
+     where po.product_id::text = p_product_code;
+$$;
+
 revoke all on function private.token_hash(text) from public, anon, authenticated;
 revoke all on function private.product_json(public.products) from public, anon, authenticated;
+revoke all on function private.product_options_json(text) from public, anon, authenticated;
 revoke all on function private.brand_selling_price(numeric, numeric, integer)
     from public, anon, authenticated;
 revoke all on function private.require_admin(text) from public, anon, authenticated;
@@ -751,6 +818,134 @@ begin
     returning private.product_json(p) into v_result;
 
     return v_result;
+end;
+$$;
+
+-- Menyimpan pilihan produk (ukuran, gula, topping, dll.) dari halaman edit produk.
+-- p_options = keadaan akhir grup yang DIPERTAHANKAN, urutannya bebas:
+--   [{ id, is_required, values: [{ id, price }] }]
+-- Grup yang tidak dikirim dihapus beserta isinya. Pilihan yang tidak dikirim
+-- di dalam grup juga dihapus. Grup minimal punya satu pilihan.
+-- Nama, tipe, dan urutan tidak diubah di sini (create_order mencocokkan nama).
+-- Mengembalikan { product, options } dengan data terbaru.
+create or replace function public.admin_save_product_options(
+    p_token text,
+    p_product_id bigint,
+    p_options jsonb
+)
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    v_code text;
+    v_group jsonb;
+    v_value jsonb;
+    v_group_id text;
+    v_group_ids text[] := '{}';
+    v_value_ids text[];
+    v_price numeric;
+    v_product jsonb;
+begin
+    perform private.require_admin(p_token);
+
+    select p.product_id::text
+      into v_code
+      from public.products p
+     where p.id = p_product_id;
+
+    if v_code is null then
+        raise exception 'PRODUCT_NOT_FOUND' using errcode = 'P0002';
+    end if;
+
+    if jsonb_typeof(p_options) is distinct from 'array'
+       or jsonb_array_length(p_options) > 100 then
+        raise exception 'INVALID_PRODUCT_OPTIONS' using errcode = '22023';
+    end if;
+
+    for v_group in select value from jsonb_array_elements(p_options) loop
+        v_group_id := v_group ->> 'id';
+
+        -- Grup harus milik produk ini dan tidak dikirim dua kali. Kalau tidak,
+        -- data di layar admin sudah kedaluwarsa.
+        if jsonb_typeof(v_group -> 'id') is distinct from 'string'
+           or jsonb_typeof(v_group -> 'is_required') is distinct from 'boolean'
+           or jsonb_typeof(v_group -> 'values') is distinct from 'array'
+           or jsonb_array_length(v_group -> 'values') = 0
+           or v_group_id = any (v_group_ids)
+           or not exists (
+               select 1
+                 from public.product_options po
+                where po.id::text = v_group_id
+                  and po.product_id::text = v_code
+           ) then
+            raise exception 'INVALID_PRODUCT_OPTIONS' using errcode = '22023';
+        end if;
+
+        v_value_ids := '{}';
+
+        for v_value in select value from jsonb_array_elements(v_group -> 'values') loop
+            if jsonb_typeof(v_value -> 'id') is distinct from 'string'
+               or jsonb_typeof(v_value -> 'price') is distinct from 'number'
+               or (v_value ->> 'id') = any (v_value_ids)
+               or not exists (
+                   select 1
+                     from public.option_values ov
+                    where ov.id::text = v_value ->> 'id'
+                      and ov.option_id::text = v_group_id
+               ) then
+                raise exception 'INVALID_PRODUCT_OPTIONS' using errcode = '22023';
+            end if;
+
+            v_price := (v_value ->> 'price')::numeric;
+            if v_price <> trunc(v_price) or v_price < 0 or v_price > 1000000 then
+                raise exception 'INVALID_OPTION_PRICE' using errcode = '22023';
+            end if;
+
+            update public.option_values ov
+               set price_modifier = v_price
+             where ov.id::text = v_value ->> 'id';
+
+            v_value_ids := array_append(v_value_ids, v_value ->> 'id');
+        end loop;
+
+        delete from public.option_values ov
+         where ov.option_id::text = v_group_id
+           and not (ov.id::text = any (v_value_ids));
+
+        update public.product_options po
+           set is_required = (v_group ->> 'is_required')::boolean
+         where po.id::text = v_group_id;
+
+        v_group_ids := array_append(v_group_ids, v_group_id);
+    end loop;
+
+    -- Grup yang tidak dikirim dihapus beserta pilihannya.
+    delete from public.option_values ov
+     using public.product_options po
+     where ov.option_id = po.id
+       and po.product_id::text = v_code
+       and not (po.id::text = any (v_group_ids));
+
+    delete from public.product_options po
+     where po.product_id::text = v_code
+       and not (po.id::text = any (v_group_ids));
+
+    update public.products p
+       set has_options = exists (
+               select 1
+                 from public.product_options po
+                where po.product_id::text = v_code
+           )
+     where p.id = p_product_id
+    returning private.product_json(p) into v_product;
+
+    return jsonb_build_object(
+        'product', v_product,
+        'options', private.product_options_json(v_code)
+    );
 end;
 $$;
 
@@ -1192,8 +1387,13 @@ begin
                    and ov.value = v_option ->> 'value'
                  limit 1;
 
+                -- Pilihan sudah dihapus admin setelah masuk keranjang.
                 if not found then
-                    return jsonb_build_object('ok', false, 'error', 'INVALID_OPTIONS');
+                    return jsonb_build_object(
+                        'ok', false,
+                        'error', 'INVALID_OPTIONS',
+                        'items', jsonb_build_array(coalesce(v_product_name, ''))
+                    );
                 end if;
 
                 v_option_total := v_option_total + round(coalesce(v_option_price, 0))::integer;
@@ -1391,6 +1591,7 @@ revoke all on function public.admin_create_product(
     text, text, text, text, text, text, integer, integer, boolean, integer
 ) from public;
 revoke all on function public.admin_set_product_active(text, bigint, boolean) from public;
+revoke all on function public.admin_save_product_options(text, bigint, jsonb) from public;
 revoke all on function public.admin_dashboard(text, timestamptz) from public;
 revoke all on function public.admin_list_orders(text, text, timestamptz, integer) from public;
 revoke all on function public.admin_search_orders(
@@ -1413,6 +1614,7 @@ grant execute on function public.admin_create_product(
     text, text, text, text, text, text, integer, integer, boolean, integer
 ) to anon, authenticated;
 grant execute on function public.admin_set_product_active(text, bigint, boolean) to anon, authenticated;
+grant execute on function public.admin_save_product_options(text, bigint, jsonb) to anon, authenticated;
 grant execute on function public.admin_dashboard(text, timestamptz) to anon, authenticated;
 grant execute on function public.admin_list_orders(text, text, timestamptz, integer) to anon, authenticated;
 grant execute on function public.admin_search_orders(

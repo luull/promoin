@@ -44,6 +44,10 @@ function toMessage(result: Extract<CreateOrderResult, { ok: false }>) {
       return "Nama pemesan harus 2 sampai 80 karakter.";
     case "INVALID_PHONE":
       return "Nomor HP tidak valid. Gunakan nomor seperti 081234567890.";
+    case "INVALID_OPTIONS":
+      return result.items?.length
+        ? `Pilihan untuk ${result.items.join(", ")} sudah berubah. Hapus menu tersebut lalu tambahkan lagi.`
+        : "Pilihan menu di keranjang sudah berubah. Hapus menunya lalu tambahkan lagi.";
     case "INVALID_OUTLET":
       return "Outlet yang dipilih tidak valid. Pilih ulang outletnya.";
     default:

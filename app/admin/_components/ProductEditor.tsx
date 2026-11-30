@@ -7,10 +7,20 @@ import {
   AdminProduct,
   AdminProductInput,
   adminCreateProduct,
+  adminListProductOptions,
+  adminSaveProductOptions,
   adminUpdateProduct,
 } from "../../lib/admin";
 import { BrandKey } from "../../types/products";
 import { applyBrandPrice } from "../../lib/brandSettings";
+import {
+  OptionsState,
+  ProductOptionsEditor,
+  isOptionsDirty,
+  toOptionDrafts,
+  toOptionsInput,
+  validateOptionDrafts,
+} from "./ProductOptionsEditor";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { formatRupiah } from "./format";
 
@@ -175,12 +185,53 @@ export function ProductEditor({
   const [brokenImage, setBrokenImage] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
 
+  // ===== Pilihan menu (hanya produk yang sudah ada) =====
+  // Dimuat untuk semua produk, bukan hanya has_options = true, karena toko
+  // menampilkan pilihan apa pun nilai has_options-nya.
+  const productCode = product?.product_id ?? "";
+  const [optionsRequest, setOptionsRequest] = useState(0);
+  const [optionsState, setOptionsState] = useState<OptionsState>({
+    status: "loading",
+  });
+
+  useEffect(() => {
+    if (!productCode) return;
+    let cancelled = false;
+
+    adminListProductOptions(productCode)
+      .then((options) => {
+        if (cancelled) return;
+        const drafts = toOptionDrafts(options);
+        setOptionsState({ status: "ready", original: drafts, draft: drafts });
+      })
+      .catch((loadError) => {
+        if (cancelled) return;
+        setOptionsState({
+          status: "error",
+          message:
+            loadError instanceof Error
+              ? loadError.message
+              : "Pilihan produk gagal dimuat.",
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [productCode, optionsRequest]);
+
   const isNew = product === null;
   const { input, errors } = validateProductDraft(draft);
   const visibleErrors: DraftErrors = showErrors ? errors : {};
-  const dirty = (Object.keys(draft) as (keyof Draft)[]).some(
+  const productDirty = (Object.keys(draft) as (keyof Draft)[]).some(
     (key) => draft[key] !== initial[key],
   );
+  const optionsDirty = isOptionsDirty(optionsState);
+  const optionErrors =
+    optionsState.status === "ready"
+      ? validateOptionDrafts(optionsState.draft)
+      : {};
+  const dirty = productDirty || optionsDirty;
   const priceChanged =
     !isNew &&
     (draft.original_price !== initial.original_price ||
@@ -242,7 +293,7 @@ export function ProductEditor({
     event.preventDefault();
     setShowErrors(true);
 
-    if (!input) {
+    if (!input || Object.keys(optionErrors).length > 0) {
       setError("Periksa lagi isian yang ditandai merah.");
       return;
     }
@@ -251,9 +302,24 @@ export function ProductEditor({
     setError("");
 
     try {
-      const saved = isNew
-        ? await adminCreateProduct(token, brand, input)
-        : await adminUpdateProduct(token, product.id, input);
+      if (isNew) {
+        onSaved(await adminCreateProduct(token, brand, input));
+        return;
+      }
+
+      let saved = product;
+      if (productDirty) {
+        saved = await adminUpdateProduct(token, product.id, input);
+      }
+      if (optionsDirty && optionsState.status === "ready") {
+        // Mengembalikan has_options terbaru, jadi dipakai sebagai hasil akhir.
+        const result = await adminSaveProductOptions(
+          token,
+          product.id,
+          toOptionsInput(optionsState.draft),
+        );
+        saved = result.product;
+      }
       onSaved(saved);
     } catch (saveError) {
       if (saveError instanceof AdminAuthError) {
@@ -561,12 +627,25 @@ export function ProductEditor({
               </p>
             )}
 
-            {product?.has_options && (
-              <p className="flex gap-2 rounded-2xl bg-surface-alt px-3 py-2.5 text-[11px] leading-4 text-secondary">
-                <Layers size={14} className="mt-px shrink-0" aria-hidden="true" />
-                Produk ini punya pilihan varian (ukuran, gula, topping, dll.).
-                Harga varian belum bisa diubah dari halaman ini.
-              </p>
+            {/* ===== PILIHAN MENU (ukuran, gula, topping, ...) ===== */}
+            {!isNew && (
+              <ProductOptionsEditor
+                state={optionsState}
+                showErrors={showErrors}
+                disabled={saving}
+                onChange={(next) => {
+                  setOptionsState((current) =>
+                    current.status === "ready"
+                      ? { ...current, draft: next }
+                      : current,
+                  );
+                  setError("");
+                }}
+                onRetry={() => {
+                  setOptionsState({ status: "loading" });
+                  setOptionsRequest((value) => value + 1);
+                }}
+              />
             )}
           </div>
 
